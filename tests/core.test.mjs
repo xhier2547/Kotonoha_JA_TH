@@ -30,6 +30,11 @@ const {
 } = require("../.test-dist/data/jlptExams.js");
 const { findVocabMatch } = require("../.test-dist/lib/vocabLookup.js");
 const {
+  cleanPromptBrackets,
+  mergeKuromojiFeatures,
+} = require("../.test-dist/lib/japaneseTokenizer.js");
+const { isPlausibleThaiTranslation } = require("../.test-dist/lib/translationSanity.js");
+const {
   cardsToCsv,
   parseDelimitedDeck,
 } = require("../.test-dist/lib/deckPortability.js");
@@ -621,4 +626,63 @@ test("XP rank progression, daily word highlight, and JLPT level badge styles", (
 
   assert.ok(getJlptLevelBadgeStyle("N5").includes("emerald"));
   assert.ok(getJlptLevelBadgeStyle("N1").includes("rose"));
+});
+
+test("Tokenizer merges conjugated predicates/counters cleanly while respecting brackets", () => {
+  const kuromoji = require("kuromoji");
+  return new Promise((resolve, reject) => {
+    kuromoji
+      .builder({ dicPath: path.resolve(import.meta.dirname, "../node_modules/kuromoji/dict") })
+      .build((err, tokenizer) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        const merged = mergeKuromojiFeatures(
+          tokenizer.tokenize("毎日日本語を勉強しています。あした【天気】と毎月【五日】を確認して食べました。")
+        );
+        const surfaces = merged.map((t) => t.surface);
+        assert.ok(surfaces.includes("勉強しています"), `Expected 勉強しています in ${surfaces.join(",")}`);
+        assert.ok(surfaces.includes("五日"), `Expected 五日 in ${surfaces.join(",")}`);
+        assert.ok(surfaces.includes("食べました"), `Expected 食べました in ${surfaces.join(",")}`);
+        assert.ok(surfaces.includes("天気"), `Expected 天気 in ${surfaces.join(",")}`);
+        assert.ok(surfaces.includes("【") && surfaces.includes("】"));
+
+        const benkyo = merged.find((t) => t.surface === "勉強しています");
+        assert.equal(benkyo?.basicForm, "勉強する");
+        const tabeta = merged.find((t) => t.surface === "食べました");
+        assert.equal(tabeta?.basicForm, "食べる");
+        assert.equal(cleanPromptBrackets("あした【天気】がいい"), "あした天気がいい");
+        resolve();
+      });
+  });
+});
+
+test("Vocab lookup avoids particle/kanji homophone collisions and MT sanity validator blocks artifacts", () => {
+  // Particles must NEVER match kanji nouns like 歯(は) or 手(て) or 田(た)
+  const particleWa = findVocabMatch("は", "は", "は", "助詞");
+  assert.ok(particleWa);
+  assert.ok(particleWa.meaningTh.includes("หัวข้อ"), `Unexpected は: ${particleWa.meaningTh}`);
+
+  const particleTe = findVocabMatch("て", "て", "て", "助詞");
+  assert.ok(particleTe);
+  assert.ok(!particleTe.meaningTh.includes("มือ"), `て must not match 手: ${particleTe.meaningTh}`);
+
+  // Kanji homophones must never falsely collide by reading (橋 vs 箸 vs 端)
+  const edge = findVocabMatch("端", "端", "はし", "名詞");
+  assert.ok(edge);
+  assert.ok(edge.meaningTh.includes("ปลาย"), `端 collided wrongly: ${edge.meaningTh}`);
+
+  const tenki = findVocabMatch("天気", "天気", "てんき", "名詞");
+  assert.ok(tenki);
+  assert.ok(tenki.meaningTh.includes("อากาศ"));
+
+  // Translation sanity checks
+  assert.equal(isPlausibleThaiTranslation("天気", "เฝ้าดูแฟ้มName"), false);
+  assert.equal(isPlausibleThaiTranslation("い", "อิ"), false);
+  assert.equal(isPlausibleThaiTranslation("毎日", "every day"), false);
+  assert.equal(
+    isPlausibleThaiTranslation("あした天気がよければ", "ถ้าพรุ่งนี้อากาศดี"),
+    true
+  );
 });

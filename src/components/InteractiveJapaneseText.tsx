@@ -47,21 +47,40 @@ interface InteractiveJapaneseTextProps {
   className?: string;
 }
 
+function extractSentenceAtToken(list: TokenizedWord[], idx: number): string {
+  const delimiters = new Set(["。", "！", "？", "!", "?", "\n"]);
+  let start = idx;
+  while (start > 0 && !delimiters.has(list[start - 1]?.surface ?? "")) {
+    start -= 1;
+  }
+  let end = idx;
+  while (end < list.length - 1 && !delimiters.has(list[end]?.surface ?? "")) {
+    end += 1;
+  }
+  return list
+    .slice(start, end + 1)
+    .map((t) => t.surface)
+    .filter((s) => s !== "【" && s !== "】")
+    .join("")
+    .trim();
+}
+
 function annotateTokens(list: TokenizedWord[]) {
-  const result: { tok: TokenizedWord; isBracket: boolean; isTargetWord: boolean }[] = [];
+  const result: { tok: TokenizedWord; origIdx: number; isBracket: boolean; isTargetWord: boolean }[] = [];
   let inBracket = false;
-  for (const tok of list) {
+  for (let i = 0; i < list.length; i++) {
+    const tok = list[i];
     if (tok.surface === "【") {
       inBracket = true;
-      result.push({ tok, isBracket: true, isTargetWord: false });
+      result.push({ tok, origIdx: i, isBracket: true, isTargetWord: false });
       continue;
     }
     if (tok.surface === "】") {
       inBracket = false;
-      result.push({ tok, isBracket: true, isTargetWord: false });
+      result.push({ tok, origIdx: i, isBracket: true, isTargetWord: false });
       continue;
     }
-    result.push({ tok, isBracket: false, isTargetWord: inBracket });
+    result.push({ tok, origIdx: i, isBracket: false, isTargetWord: inBracket });
   }
   return result;
 }
@@ -102,7 +121,7 @@ export function InteractiveJapaneseText({
 
   return (
     <span className={`font-jp leading-[2.1] ${className}`}>
-      {annotated.map(({ tok, isBracket, isTargetWord }, idx) => {
+      {annotated.map(({ tok, origIdx, isBracket, isTargetWord }, idx) => {
         if (isBracket) {
           return (
             <span key={idx} className="text-primary/70 font-normal">
@@ -161,7 +180,8 @@ export function InteractiveJapaneseText({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onWordClick(tok, text);
+              const focusedSentence = extractSentenceAtToken(activeTokens, origIdx);
+              onWordClick(tok, focusedSentence || text);
             }}
             title="คลิกดูความหมายและเก็บเข้าคลังคำศัพท์"
             className={`inline-block rounded px-[1px] transition-colors cursor-pointer text-left ${

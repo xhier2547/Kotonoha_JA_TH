@@ -136,45 +136,59 @@ function cacheTranslation(
   return val;
 }
 
+export interface TranslateOptions {
+  pos?: string;
+  basicForm?: string;
+}
+
 /** Translate Japanese text to Thai locally without consuming external API quota. */
 export async function translateJaToTh(
-  text: string
+  text: string,
+  options?: TranslateOptions
 ): Promise<{ translation: string; engine: "chrome" | "nllb-local" } | null> {
-  const trimmed = text.trim();
+  const trimmed = text.replace(/[【】]/g, "").trim();
   if (!trimmed) return null;
 
-  const cached = translationCache.get(trimmed);
+  const cacheKey = `${trimmed}|${options?.basicForm ?? ""}|${options?.pos ?? ""}`;
+  const cached = translationCache.get(cacheKey);
   if (cached) return cached;
 
   // 1. Try Chrome built-in on-device Translator only if already ready (max 2.5s)
-  const chromeTr = await getReadyChromeTranslator();
+  // Skip Chrome on-device MT for isolated single particles/auxiliaries so grammar lookup stays accurate
+  const isGrammarToken =
+    options?.pos === "助詞" || options?.pos === "助動詞" || options?.pos === "接続詞";
+  const chromeTr = !isGrammarToken ? await getReadyChromeTranslator() : null;
   if (chromeTr) {
     try {
       const translated = await withTimeout(chromeTr.translate(trimmed), 2500);
-      if (translated?.trim()) {
-        return cacheTranslation(trimmed, {
+      if (translated?.trim() && /[\u0e00-\u0e7f]/.test(translated)) {
+        return cacheTranslation(cacheKey, {
           translation: translated.trim(),
           engine: "chrome",
         });
       }
     } catch {
-      // Fall through to local NLLB server model
+      // Fall through to server lookup / translator
     }
   }
 
-  // 2. Fallback to local Transformers.js NLLB-200 on Next.js server
+  // 2. Local curated Thai dict -> JMdict -> validated MyMemory / NLLB on Next.js server
   try {
     const res = await fetch("/api/translate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: AbortSignal.timeout(45000),
-      body: JSON.stringify({ text: trimmed }),
+      body: JSON.stringify({
+        text: trimmed,
+        pos: options?.pos,
+        basicForm: options?.basicForm,
+      }),
     });
     if (!res.ok) return null;
     const json = (await res.json()) as { translation?: string };
     const translation = json.translation?.trim();
     if (!translation) return null;
-    return cacheTranslation(trimmed, { translation, engine: "nllb-local" });
+    return cacheTranslation(cacheKey, { translation, engine: "nllb-local" });
   } catch {
     return null;
   }

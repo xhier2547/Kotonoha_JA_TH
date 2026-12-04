@@ -1,6 +1,9 @@
 import { CORE_KANJI, CORE_VOCAB } from "@/data/coreCurriculum";
+import { findGrammarOrCoreThaiEntry } from "@/data/grammarParticlesDict";
 import { MINNA_LESSONS } from "@/data/minnaNoNihongo";
 import type { KanjiEntry, VocabEntry } from "@/types/learning";
+
+const KANJI_REGEX = /[\u4e00-\u9faf\u3400-\u4dbf]/;
 
 let cachedWordMap: Map<string, VocabEntry> | null = null;
 let cachedReadingMap: Map<string, VocabEntry> | null = null;
@@ -77,29 +80,59 @@ function ensureVocabIndexes() {
 
 /**
  * Matches a tokenized word surface/basic form/reading against local dictionaries
- * (CORE_VOCAB -> Minna 50 chapters -> CORE_KANJI examples).
- * Exact written-form matches always take priority over reading-only matches.
+ * (Grammar/Particle map -> CORE_VOCAB -> Minna 50 chapters -> CORE_KANJI examples -> JLPT Thai glossary).
+ *
+ * Key integrity guards:
+ * 1. Particles/auxiliaries (`助詞`, `助動詞`, `接続詞`) never fall back to kanji homophones (は != 歯, て != 手).
+ * 2. When `surface` or `basicForm` contains kanji, reading-only fallback is blocked so homophones (橋/箸/端) never mis-match.
  */
 export function findVocabMatch(
   surface: string,
   basicForm?: string,
-  readingHiragana?: string
+  readingHiragana?: string,
+  pos?: string
 ): VocabEntry | null {
-  const candidates = [basicForm, surface, readingHiragana].filter(
+  const candidates = [basicForm, surface].filter(
     (s): s is string => Boolean(s && s.trim())
   );
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0 && !readingHiragana?.trim()) return null;
+
+  const isGrammarPos =
+    pos === "助詞" ||
+    pos === "助動詞" ||
+    pos === "接続詞" ||
+    pos === "記号";
+
+  // 1. Check curated particles & grammar endings first (or when POS is grammar)
+  const grammarOrCoreHit = findGrammarOrCoreThaiEntry(surface, basicForm, pos);
+  if (isGrammarPos) {
+    return grammarOrCoreHit;
+  }
 
   const { wordMap, readingMap } = ensureVocabIndexes();
 
+  // 2. Exact written-form match across CORE_VOCAB / Minna / Kanji examples
   for (const c of candidates) {
-    const exact = wordMap.get(c);
+    const exact = wordMap.get(c.trim());
     if (exact) return exact;
   }
 
-  for (const c of candidates) {
-    const byReading = readingMap.get(c);
-    if (byReading) return byReading;
+  // 3. Curated JLPT Thai glossary fallback for words missing from Minna
+  if (grammarOrCoreHit) {
+    return grammarOrCoreHit;
+  }
+
+  // 4. Hiragana reading fallback ONLY when the query contains NO kanji
+  // (prevents 端 -> 橋/箸 homophone mismatch)
+  const queryHasKanji = candidates.some((c) => KANJI_REGEX.test(c));
+  if (!queryHasKanji) {
+    const readingCandidates = [basicForm, surface, readingHiragana].filter(
+      (s): s is string => Boolean(s && s.trim())
+    );
+    for (const c of readingCandidates) {
+      const byReading = readingMap.get(c.trim());
+      if (byReading) return byReading;
+    }
   }
 
   return null;

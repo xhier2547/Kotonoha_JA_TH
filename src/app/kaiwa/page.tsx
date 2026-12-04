@@ -874,7 +874,10 @@ export default function KaiwaPage() {
     const word = selectedToken.tok.basicForm || selectedToken.tok.surface;
     setWordTranslating(true);
     try {
-      const res = await translateJaToTh(word);
+      const res = await translateJaToTh(word, {
+        pos: selectedToken.tok.pos,
+        basicForm: selectedToken.tok.basicForm,
+      });
       if (res?.translation) {
         setWordLocalMeaning(res.translation);
       }
@@ -887,7 +890,12 @@ export default function KaiwaPage() {
     if (!selectedToken) return;
     const { tok, sentenceJp, sentenceTh } = selectedToken;
     const word = tok.basicForm || tok.surface;
-    const vocabMatch = findVocabMatch(tok.surface, tok.basicForm, tok.readingHiragana);
+    const vocabMatch = findVocabMatch(
+      tok.surface,
+      tok.basicForm,
+      tok.readingHiragana,
+      tok.pos
+    );
     await mineCardToSrs({
       front: word,
       reading: tok.readingHiragana || word,
@@ -957,7 +965,8 @@ export default function KaiwaPage() {
     ? findVocabMatch(
         selectedToken.tok.surface,
         selectedToken.tok.basicForm,
-        selectedToken.tok.readingHiragana
+        selectedToken.tok.readingHiragana,
+        selectedToken.tok.pos
       )
     : null;
   const relatedSelectedKanji = selectedToken
@@ -1574,6 +1583,16 @@ export default function KaiwaPage() {
                       {k.meaningTh}
                     </div>
                   ))}
+                </div>
+              )}
+
+              {selectedToken.sentenceJp && (
+                <div className="rounded-lg bg-surface p-2.5 border border-border text-[11px] space-y-1">
+                  <div className="font-semibold text-foreground/60">ประโยคบริบท:</div>
+                  <div className="font-jp text-foreground/90">{selectedToken.sentenceJp}</div>
+                  {selectedToken.sentenceTh && (
+                    <div className="text-primary font-medium">{selectedToken.sentenceTh}</div>
+                  )}
                 </div>
               )}
 

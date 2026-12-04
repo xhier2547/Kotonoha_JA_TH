@@ -157,10 +157,15 @@ export default function JlptPage() {
   const [drafts, setDrafts] = useState<Record<string, JlptExamDraft>>({});
 
   // Clicked Word Inspector & Quick FSRS Save
+  const [wordInspectMode, setWordInspectMode] = useState(false);
   const [pickedToken, setPickedToken] = useState<TokenizedWord | null>(null);
   const [pickedContext, setPickedContext] = useState("");
+  const [pickedContextTranslation, setPickedContextTranslation] = useState("");
+  const [translatingContext, setTranslatingContext] = useState(false);
   const [pickedMeaning, setPickedMeaning] = useState("");
   const [translatingWord, setTranslatingWord] = useState(false);
+  const [inlineTranslations, setInlineTranslations] = useState<Record<string, string>>({});
+  const [translatingInlineId, setTranslatingInlineId] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [examMinedWords, setExamMinedWords] = useState<
     { word: string; reading: string; meaningTh: string }[]
@@ -309,7 +314,10 @@ export default function JlptPage() {
     setCheckedPracticeIds(new Set());
     setSubmittedReport(null);
     setWrongSavedMsg(null);
+    setWordInspectMode(false);
     setPickedToken(null);
+    setPickedContextTranslation("");
+    setInlineTranslations({});
     setSaveNotice(null);
     setExamMinedWords([]);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -333,7 +341,10 @@ export default function JlptPage() {
     setCheckedPracticeIds(new Set());
     setSubmittedReport(null);
     setWrongSavedMsg(null);
+    setWordInspectMode(false);
     setPickedToken(null);
+    setPickedContextTranslation("");
+    setInlineTranslations({});
     setSaveNotice(null);
     setExamMinedWords([]);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -487,30 +498,74 @@ export default function JlptPage() {
   };
 
   const handleWordClick = async (tok: TokenizedWord, sentenceContext: string) => {
+    const cleanSentence = sentenceContext.replace(/[【】]/g, "").trim();
     setPickedToken(tok);
-    setPickedContext(sentenceContext.replace(/[【】]/g, ""));
+    setPickedContext(cleanSentence);
+    setPickedContextTranslation("");
     setSaveNotice(null);
+    speakJapanese(tok.surface);
 
     const matched = findVocabMatch(
       tok.surface,
       tok.basicForm,
-      tok.readingHiragana
+      tok.readingHiragana,
+      tok.pos
     );
+
+    const wordLookupPromise = matched
+      ? Promise.resolve(matched.meaningTh)
+      : (async () => {
+          setTranslatingWord(true);
+          try {
+            const res = await translateJaToTh(tok.basicForm || tok.surface, {
+              pos: tok.pos,
+              basicForm: tok.basicForm,
+            });
+            return res?.translation ?? "";
+          } finally {
+            setTranslatingWord(false);
+          }
+        })();
+
+    const sentenceLookupPromise =
+      cleanSentence && cleanSentence !== tok.surface
+        ? (async () => {
+            setTranslatingContext(true);
+            try {
+              const res = await translateJaToTh(cleanSentence);
+              return res?.translation ?? "";
+            } finally {
+              setTranslatingContext(false);
+            }
+          })()
+        : Promise.resolve("");
+
     if (matched) {
       setPickedMeaning(matched.meaningTh);
     } else {
       setPickedMeaning("");
-      setTranslatingWord(true);
-      try {
-        const res = await translateJaToTh(tok.basicForm || tok.surface);
-        if (res?.translation) {
-          setPickedMeaning(res.translation);
-        }
-      } finally {
-        setTranslatingWord(false);
-      }
     }
-    speakJapanese(tok.surface);
+
+    const [wordTh, sentenceTh] = await Promise.all([
+      wordLookupPromise,
+      sentenceLookupPromise,
+    ]);
+    if (!matched && wordTh) setPickedMeaning(wordTh);
+    if (sentenceTh) setPickedContextTranslation(sentenceTh);
+  };
+
+  const handleTranslateInlineBlock = async (blockId: string, jpText: string) => {
+    const clean = jpText.replace(/[【】]/g, "").trim();
+    if (!clean) return;
+    setTranslatingInlineId(blockId);
+    try {
+      const res = await translateJaToTh(clean);
+      if (res?.translation) {
+        setInlineTranslations((prev) => ({ ...prev, [blockId]: res.translation }));
+      }
+    } finally {
+      setTranslatingInlineId(null);
+    }
   };
 
   const handleSaveWordToFSRS = async (e: React.FormEvent) => {
@@ -571,7 +626,8 @@ export default function JlptPage() {
     return findVocabMatch(
       pickedToken.surface,
       pickedToken.basicForm,
-      pickedToken.readingHiragana
+      pickedToken.readingHiragana,
+      pickedToken.pos
     );
   }, [pickedToken]);
 
@@ -989,12 +1045,32 @@ export default function JlptPage() {
                 </h1>
               </div>
               <div className="text-[11px] text-foreground/60">
-                ตอบแล้ว {answeredCount}/{allQuestionsInExam.length} ข้อ • คลิกคำภาษาญี่ปุ่นเพื่อเก็บลงคลังศัพท์
+                ตอบแล้ว {answeredCount}/{allQuestionsInExam.length} ข้อ •{" "}
+                {wordInspectMode || Boolean(submittedReport)
+                  ? "โหมดกดดูศัพท์เปิดอยู่ (คลิกคำเพื่อดูทั้งคำและทั้งประโยค)"
+                  : "โหมดทำข้อสอบ (กดเลือกข้อได้เต็มที่ ไม่โดนปุ่มคำรบกวน)"}
               </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Word Inspect Mode Toggle */}
+            <button
+              type="button"
+              onClick={() => setWordInspectMode((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                wordInspectMode || Boolean(submittedReport)
+                  ? "bg-indigo-500/15 border-indigo-500/40 text-indigo-700 dark:text-indigo-300"
+                  : "bg-background border-border text-foreground/80 hover:bg-surface-muted"
+              }`}
+              title="เปิด-ปิดการคลิกคำภาษาญี่ปุ่นรายคำระหว่างทำข้อสอบ"
+            >
+              <Languages className="w-3.5 h-3.5" />
+              <span>
+                กดดูศัพท์รายคำ: {wordInspectMode || Boolean(submittedReport) ? "เปิด" : "ปิด"}
+              </span>
+            </button>
+
             {/* Furigana Toggle Button */}
             <button
               type="button"
@@ -1221,7 +1297,7 @@ export default function JlptPage() {
                     showFurigana={showFurigana}
                     knownFronts={knownFronts}
                     selectedWord={pickedToken?.surface}
-                    onWordClick={handleWordClick}
+                    onWordClick={wordInspectMode || Boolean(submittedReport) ? handleWordClick : undefined}
                   />
                 </div>
                 <div className="text-xs text-foreground/65">{group.instructionTh}</div>
@@ -1235,7 +1311,22 @@ export default function JlptPage() {
                       <BookOpen className="w-4 h-4" />
                       <span>{group.passageTitleJp ?? "บทอ่าน (読解)"}</span>
                     </div>
-                    <SpeakButton text={group.passageJp} label="ฟังเสียงบทอ่าน" />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(!isTimedMode || Boolean(submittedReport)) && (
+                        <button
+                          type="button"
+                          disabled={translatingInlineId === `p-${group.id}`}
+                          onClick={() => void handleTranslateInlineBlock(`p-${group.id}`, group.passageJp!)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-primary/25 bg-surface text-primary text-[11px] font-semibold hover:bg-primary/10 cursor-pointer disabled:opacity-50"
+                        >
+                          <Languages className="w-3 h-3" />
+                          <span>
+                            {translatingInlineId === `p-${group.id}` ? "กำลังแปล..." : "แปลทั้งบทอ่าน"}
+                          </span>
+                        </button>
+                      )}
+                      <SpeakButton text={group.passageJp} label="ฟังเสียงบทอ่าน" />
+                    </div>
                   </div>
                   <div className="text-base sm:text-lg leading-[2.2] tracking-wide whitespace-pre-line">
                     <InteractiveJapaneseText
@@ -1243,9 +1334,15 @@ export default function JlptPage() {
                       showFurigana={showFurigana}
                       knownFronts={knownFronts}
                       selectedWord={pickedToken?.surface}
-                      onWordClick={handleWordClick}
+                      onWordClick={wordInspectMode || Boolean(submittedReport) ? handleWordClick : undefined}
                     />
                   </div>
+                  {inlineTranslations[`p-${group.id}`] && (
+                    <div className="rounded-xl bg-surface border border-primary/20 p-3 text-xs text-foreground/85 leading-relaxed">
+                      <span className="font-bold text-primary">คำแปลบทอ่าน: </span>
+                      {inlineTranslations[`p-${group.id}`]}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1257,6 +1354,7 @@ export default function JlptPage() {
                   const showResult = Boolean(submittedReport) || (!isTimedMode && checkedPracticeIds.has(q.id));
                   const isCorrect = chosen === q.correctIndex;
                   const scriptOpen = revealedScripts.has(q.id) || Boolean(submittedReport);
+                  const allowPromptWordClick = wordInspectMode || Boolean(submittedReport);
 
                   return (
                     <div
@@ -1269,19 +1367,25 @@ export default function JlptPage() {
                           <span className="w-7 h-7 rounded-lg bg-primary/10 text-primary text-xs font-bold flex items-center justify-center shrink-0 mt-1">
                             {q.number}
                           </span>
-                          <div className="text-base sm:text-lg font-medium flex-1">
+                          <div className="text-base sm:text-lg font-medium flex-1 space-y-2">
                             <InteractiveJapaneseText
                               text={q.promptJp}
                               showFurigana={showFurigana}
                               knownFronts={knownFronts}
                               selectedWord={pickedToken?.surface}
-                              onWordClick={handleWordClick}
+                              onWordClick={allowPromptWordClick ? handleWordClick : undefined}
                               maskTargetReading={Boolean(
                                 q.isKanjiReadingTarget &&
                                 !revealTargetKanjiReading &&
                                 !showResult
                               )}
                             />
+                            {inlineTranslations[`q-${q.id}`] && (
+                              <div className="rounded-lg bg-surface-muted/80 border border-border px-3 py-2 text-xs text-foreground/85 leading-relaxed">
+                                <span className="font-semibold text-primary">แปลทั้งประโยค: </span>
+                                {inlineTranslations[`q-${q.id}`]}
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -1393,7 +1497,7 @@ export default function JlptPage() {
                                 showFurigana={showFurigana}
                                 knownFronts={knownFronts}
                                 selectedWord={pickedToken?.surface}
-                                onWordClick={handleWordClick}
+                                onWordClick={allowPromptWordClick ? handleWordClick : undefined}
                               />
                             </div>
                           )}
@@ -1450,8 +1554,6 @@ export default function JlptPage() {
                                   text={ch}
                                   showFurigana={showFurigana}
                                   knownFronts={knownFronts}
-                                  selectedWord={pickedToken?.surface}
-                                  onWordClick={handleWordClick}
                                 />
                               </div>
                             </div>
@@ -1459,18 +1561,32 @@ export default function JlptPage() {
                         })}
                       </div>
 
-                      {/* Practice Mode Individual Check Button */}
-                      {!isTimedMode && !submittedReport && (
-                        <div className="flex justify-end">
+                      {/* Practice Mode / Post-Submit Actions */}
+                      {(!isTimedMode || Boolean(submittedReport)) && (
+                        <div className="flex flex-wrap items-center justify-end gap-3">
                           <button
                             type="button"
-                            onClick={() => togglePracticeCheck(q.id)}
-                            className="text-xs font-medium text-primary hover:underline cursor-pointer"
+                            disabled={translatingInlineId === `q-${q.id}`}
+                            onClick={() => void handleTranslateInlineBlock(`q-${q.id}`, q.promptJp)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-foreground/70 hover:text-primary cursor-pointer disabled:opacity-50"
                           >
-                            {checkedPracticeIds.has(q.id)
-                              ? "ซ่อนเฉลยข้อนี้"
-                              : "ตรวจคำตอบ & ดูคำอธิบาย"}
+                            <Languages className="w-3.5 h-3.5" />
+                            <span>
+                              {translatingInlineId === `q-${q.id}` ? "กำลังแปล..." : "แปลทั้งประโยค"}
+                            </span>
                           </button>
+
+                          {!isTimedMode && !submittedReport && (
+                            <button
+                              type="button"
+                              onClick={() => togglePracticeCheck(q.id)}
+                              className="text-xs font-medium text-primary hover:underline cursor-pointer"
+                            >
+                              {checkedPracticeIds.has(q.id)
+                                ? "ซ่อนเฉลยข้อนี้"
+                                : "ตรวจคำตอบ & ดูคำอธิบาย"}
+                            </button>
+                          )}
                         </div>
                       )}
 
@@ -1538,8 +1654,17 @@ export default function JlptPage() {
             {!pickedToken ? (
               <div className="py-5 text-center space-y-2 text-xs text-foreground/65">
                 <p className="leading-relaxed">
-                  <strong>คลิกคำภาษาญี่ปุ่นคำใดก็ได้</strong> ในโจทย์ บทอ่าน ตัวเลือก หรือสคริปต์การฟัง
-                  เพื่อดูคำอ่านฮิรางานะ ความหมายไทย และเพิ่มลงคลังคำศัพท์ FSRS ได้ทันที
+                  {wordInspectMode || Boolean(submittedReport) ? (
+                    <>
+                      <strong>คลิกคำภาษาญี่ปุ่นในโจทย์หรือบทอ่าน</strong>{" "}
+                      เพื่อดูรูปพจนานุกรม คำอ่านฮิรางานะ คำแปลรายคำ + <strong>คำแปลทั้งประโยค</strong>
+                    </>
+                  ) : (
+                    <>
+                      ระหว่างทำข้อสอบระบบ <strong>ปิดการคลิกรายคำไว้</strong> เพื่อไม่ให้รบกวนการกดเลือกช้อยส์
+                      (กดเปิดได้ที่ปุ่ม &ldquo;กดดูศัพท์รายคำ&rdquo; ด้านบน หรือรอหลังส่งข้อสอบ)
+                    </>
+                  )}
                 </p>
                 <p className="text-[11px] text-foreground/50">
                   หากจำคันจิไม่ได้ สามารถกดปุ่ม &ldquo;คำอ่าน (Furigana)&rdquo; ด้านบนเพื่อเปิดคำอ่านทั้งหมดได้
@@ -1563,6 +1688,26 @@ export default function JlptPage() {
                   </div>
                   <SpeakButton text={pickedToken.surface} />
                 </div>
+
+                {pickedContext && (
+                  <div className="rounded-xl bg-background border border-border p-2.5 text-xs space-y-1">
+                    <div className="font-semibold text-foreground/60">
+                      บริบททั้งประโยค:
+                    </div>
+                    <div className="font-jp text-foreground/90 leading-relaxed">
+                      {pickedContext}
+                    </div>
+                    {translatingContext ? (
+                      <div className="text-[11px] text-foreground/55 italic">
+                        กำลังแปลทั้งประโยค...
+                      </div>
+                    ) : pickedContextTranslation ? (
+                      <div className="text-primary font-medium leading-relaxed pt-0.5 border-t border-border/60">
+                        {pickedContextTranslation}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
 
                 {clickedDictEntry && (
                   <div className="rounded-xl bg-surface-muted/70 p-2.5 text-xs space-y-0.5 border border-border/70">

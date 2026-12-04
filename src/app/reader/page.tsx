@@ -73,6 +73,8 @@ export default function ReaderPage() {
   const [knownFronts, setKnownFronts] = useState<Set<string>>(new Set());
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [mineMeaning, setMineMeaning] = useState("");
+  const [sentenceMeaning, setSentenceMeaning] = useState("");
+  const [sentenceTranslating, setSentenceTranslating] = useState(false);
   const [minedNotice, setMinedNotice] = useState<string | null>(null);
   const [wordTranslating, setWordTranslating] = useState(false);
   const [mineImageDataUrl, setMineImageDataUrl] = useState<string | undefined>(
@@ -143,7 +145,8 @@ export default function ReaderPage() {
     return findVocabMatch(
       selectedToken.surface,
       selectedToken.basicForm,
-      selectedToken.readingHiragana
+      selectedToken.readingHiragana,
+      selectedToken.pos
     );
   }, [selectedToken]);
 
@@ -160,11 +163,13 @@ export default function ReaderPage() {
   const handleSelectToken = (tok: TokenizedWord, idx: number) => {
     setSelectedIdx(idx);
     setMinedNotice(null);
+    setSentenceMeaning("");
     setMineImageDataUrl(undefined);
     const matched = findVocabMatch(
       tok.surface,
       tok.basicForm,
-      tok.readingHiragana
+      tok.readingHiragana,
+      tok.pos
     );
     setMineMeaning(matched?.meaningTh ?? "");
     speakJapanese(tok.surface);
@@ -175,7 +180,10 @@ export default function ReaderPage() {
     const word = selectedToken.basicForm || selectedToken.surface;
     setWordTranslating(true);
     try {
-      const res = await translateJaToTh(word);
+      const res = await translateJaToTh(word, {
+        pos: selectedToken.pos,
+        basicForm: selectedToken.basicForm,
+      });
       if (res?.translation) {
         setMineMeaning(res.translation);
       }
@@ -186,14 +194,14 @@ export default function ReaderPage() {
 
   const handleTranslateSentenceLocal = async () => {
     if (!sentenceContext) return;
-    setWordTranslating(true);
+    setSentenceTranslating(true);
     try {
       const res = await translateJaToTh(sentenceContext);
       if (res?.translation) {
-        setMineMeaning((prev) => prev || res.translation);
+        setSentenceMeaning(res.translation);
       }
     } finally {
-      setWordTranslating(false);
+      setSentenceTranslating(false);
     }
   };
 
@@ -651,12 +659,12 @@ export default function ReaderPage() {
                     </button>
                     <button
                       type="button"
-                      disabled={wordTranslating}
+                      disabled={sentenceTranslating}
                       onClick={() => void handleTranslateSentenceLocal()}
                       className="px-2.5 py-1.5 rounded-lg border border-border bg-background text-xs font-medium inline-flex items-center gap-1.5 hover:bg-surface-muted cursor-pointer disabled:opacity-50"
                     >
                       <Languages className="w-3.5 h-3.5" />
-                      <span>แปลประโยค</span>
+                      <span>{sentenceTranslating ? "กำลังแปลประโยค..." : "แปลทั้งประโยค"}</span>
                     </button>
                   </div>
                 </div>
@@ -755,14 +763,30 @@ export default function ReaderPage() {
                 </div>
               </div>
 
-              <div className="rounded-xl border border-border p-3 space-y-1.5 bg-background">
-                <div className="flex items-center justify-between">
+              <div className="rounded-xl border border-border p-3 space-y-2 bg-background">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold text-foreground/60">
                     ประโยคบริบทที่จะถูก Mine
                   </span>
-                  <SpeakButton text={sentenceContext} />
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={sentenceTranslating}
+                      onClick={() => void handleTranslateSentenceLocal()}
+                      className="px-2 py-0.5 rounded-md border border-primary/25 bg-primary/8 text-primary text-[11px] font-medium hover:bg-primary/15 cursor-pointer disabled:opacity-50"
+                    >
+                      {sentenceTranslating ? "กำลังแปล..." : "แปลทั้งประโยค"}
+                    </button>
+                    <SpeakButton text={sentenceContext} />
+                  </div>
                 </div>
                 <p className="font-jp text-sm leading-relaxed">{sentenceContext}</p>
+                {sentenceMeaning && (
+                  <div className="rounded-lg bg-primary/5 border border-primary/20 px-2.5 py-2 text-xs text-foreground/85 leading-relaxed">
+                    <span className="font-semibold text-primary">คำแปลทั้งประโยค: </span>
+                    {sentenceMeaning}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">

@@ -1,5 +1,7 @@
 import { findVocabMatch } from "@/lib/vocabLookup";
 import { findExactJmdictWord } from "@/lib/openDictServer";
+import { cleanPromptBrackets } from "@/lib/japaneseTokenizer";
+import { isPlausibleThaiTranslation } from "@/lib/translationSanity";
 
 type TranslationFn = (
   input: string,
@@ -46,10 +48,13 @@ function splitSentences(text: string): string[] {
   return [parts.slice(0, 3).join(""), parts.slice(3).join("")].filter(Boolean);
 }
 
-async function translateViaMyMemory(text: string): Promise<string | null> {
+async function callMyMemory(
+  text: string,
+  langPair: "ja|th" | "ja|en" | "en|th"
+): Promise<string | null> {
   const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
     text
-  )}&langpair=ja|th`;
+  )}&langpair=${langPair}`;
   const res = await fetch(url, {
     method: "GET",
     signal: AbortSignal.timeout(6000),
@@ -76,7 +81,6 @@ async function translateViaLocalPivot(text: string): Promise<string> {
   const results: string[] = [];
 
   for (const sentence of sentences) {
-    // Pivot ja -> en -> th produces much more natural Thai than direct ja -> th on 600M NLLB
     const enOut = await translator(sentence, {
       src_lang: "jpn_Jpan",
       tgt_lang: "eng_Latn",
@@ -101,20 +105,30 @@ async function translateViaLocalPivot(text: string): Promise<string> {
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as { text?: string; warmup?: boolean };
+    const body = (await request.json()) as {
+      text?: string;
+      pos?: string;
+      basicForm?: string;
+      warmup?: boolean;
+    };
 
-    // Keep warmup lightweight so we do not allocate GPU/heavy memory unnecessarily
     if (body.warmup) {
       return Response.json({ ok: true, ready: true, elapsedMs: 0 });
     }
 
-    const text = typeof body.text === "string" ? body.text.trim() : "";
+    const rawText = typeof body.text === "string" ? body.text.trim() : "";
+    const text = cleanPromptBrackets(rawText);
     if (!text) {
       return Response.json({ ok: true, translation: "", elapsedMs: 0 });
     }
 
+    const pos = typeof body.pos === "string" ? body.pos : undefined;
+    const basicForm =
+      typeof body.basicForm === "string" ? cleanPromptBrackets(body.basicForm) : undefined;
+    const cacheKey = `v2:${text}|${basicForm ?? ""}|${pos ?? ""}`;
+
     const cache = getCache();
-    const cached = cache.get(text);
+    const cached = cache.get(cacheKey);
     if (cached) {
       return Response.json({
         ok: true,
@@ -125,11 +139,15 @@ export async function POST(request: Request) {
     }
 
     const t0 = Date.now();
-    const localThaiHit = findVocabMatch(text, text);
-    const jmdictHit = findExactJmdictWord(text, text);
+    const localThaiHit = findVocabMatch(text, basicForm || text, undefined, pos);
+    const isGrammarPos =
+      pos === "助詞" || pos === "助動詞" || pos === "接続詞" || pos === "記号";
+    const jmdictHit = isGrammarPos
+      ? null
+      : findExactJmdictWord(text, basicForm || text);
 
     if (localThaiHit && localThaiHit.meaningTh) {
-      cache.set(text, localThaiHit.meaningTh);
+      cache.set(cacheKey, localThaiHit.meaningTh);
       return Response.json({
         ok: true,
         translation: localThaiHit.meaningTh,
@@ -142,28 +160,72 @@ export async function POST(request: Request) {
     let translation: string | null = null;
     let engine = "mymemory";
 
+    // Step 1: Try MyMemory ja->th with strict Thai sanity guard
     try {
-      translation = await translateViaMyMemory(text);
+      const candidate = await callMyMemory(text, "ja|th");
+      if (isPlausibleThaiTranslation(text, candidate)) {
+        translation = candidate;
+      }
     } catch {
       translation = null;
     }
 
+    // Step 2: If single-word ja->th was noisy/rejected and JMdict has clean English,
+    // translate primary JMdict gloss en->th (prevents artifacts like 天気 -> "เฝ้าดูแฟ้มName")
     if (!translation && jmdictHit?.meaningEn) {
-      engine = "jmdict-en";
-      translation = jmdictHit.meaningEn;
+      try {
+        const primaryGloss = jmdictHit.meaningEn.split(";")[0]?.trim() || jmdictHit.meaningEn;
+        const enToTh = await callMyMemory(primaryGloss, "en|th");
+        if (isPlausibleThaiTranslation(text, enToTh)) {
+          engine = "jmdict-en-th";
+          translation = `${enToTh} (${primaryGloss})`;
+        }
+      } catch {
+        // ignore
+      }
     }
 
+    // Step 3: For multi-character phrases/sentences where ja->th failed, try ja->en->th pivot
+    if (!translation && text.length >= 4) {
+      try {
+        const enPivot = await callMyMemory(text, "ja|en");
+        if (enPivot && /[a-zA-Z]{2,}/.test(enPivot)) {
+          const thPivot = await callMyMemory(enPivot, "en|th");
+          if (isPlausibleThaiTranslation(text, thPivot)) {
+            engine = "mymemory-pivot";
+            translation = thPivot;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // Step 4: Offline NLLB pivot (non-Vercel local runtime)
     if (!translation && !process.env.VERCEL) {
-      engine = "nllb-cpu-pivot";
-      translation = await translateViaLocalPivot(text);
+      try {
+        const nllbCandidate = await translateViaLocalPivot(text);
+        if (isPlausibleThaiTranslation(text, nllbCandidate)) {
+          engine = "nllb-cpu-pivot";
+          translation = nllbCandidate;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // Step 5: Cleanly labeled English JMdict fallback if all Thai MT failed
+    if (!translation && jmdictHit?.meaningEn) {
+      engine = "jmdict-en";
+      translation = `EN: ${jmdictHit.meaningEn}`;
     }
 
     if (translation) {
-      if (cache.size >= 200) {
+      if (cache.size >= 300) {
         const firstKey = cache.keys().next().value;
         if (firstKey) cache.delete(firstKey);
       }
-      cache.set(text, translation);
+      cache.set(cacheKey, translation);
     }
 
     const elapsedMs = Date.now() - t0;
@@ -179,9 +241,7 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error("Translate error:", error);
     return Response.json(
-      {
-        error: error instanceof Error ? error.message : "Translation failed",
-      },
+      { ok: false, error: "ไม่สามารถแปลคำศัพท์ได้ในขณะนี้" },
       { status: 500 }
     );
   }
