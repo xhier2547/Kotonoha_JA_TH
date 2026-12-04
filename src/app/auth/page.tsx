@@ -24,6 +24,8 @@ import {
   getSupabaseConfigIssue,
   getUserDisplayName,
   isSupabaseConfigured,
+  probeSupabaseAuthSettings,
+  type SupabaseAuthProbe,
 } from "@/lib/supabase";
 import { getAppSettings, resetLocalStudyData } from "@/lib/db";
 import { writeActiveAccountOwner } from "@/lib/accountIsolation";
@@ -84,6 +86,7 @@ export default function AuthPage() {
   const [deletingCloud, setDeletingCloud] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [authProbe, setAuthProbe] = useState<SupabaseAuthProbe | null>(null);
   const manualAuthRef = useRef(false);
   const oauthSyncedRef = useRef(false);
 
@@ -92,6 +95,9 @@ export default function AuthPage() {
     if (!client) return;
 
     let active = true;
+    void probeSupabaseAuthSettings().then((probe) => {
+      if (active) setAuthProbe(probe);
+    });
     void client.auth.getUser().then(async ({ data }) => {
       if (!active) return;
       const u = data.user ?? null;
@@ -185,6 +191,17 @@ export default function AuthPage() {
 
     setOauthLoading(true);
     try {
+      const probe = authProbe ?? (await probeSupabaseAuthSettings());
+      setAuthProbe(probe);
+      if (!probe.reachable || probe.googleEnabled === false) {
+        setErrorMsg(
+          probe.reason ||
+            "ยังไม่สามารถเชื่อมต่อ Google Login ของ Supabase ได้ในขณะนี้"
+        );
+        setOauthLoading(false);
+        return;
+      }
+
       const redirectTo =
         typeof window !== "undefined" ? `${window.location.origin}/auth` : undefined;
 
@@ -455,6 +472,36 @@ export default function AuthPage() {
           >
             <span>ใช้งานแบบ Guest ในเครื่องนี้ต่อไปก่อน</span>
           </button>
+        </section>
+      )}
+
+      {configured && authProbe && (!authProbe.reachable || authProbe.googleEnabled === false) && (
+        <section className="rounded-2xl border border-amber-500/40 bg-amber-500/8 p-4 space-y-2 text-xs">
+          <div className="flex items-center gap-2 font-bold text-amber-700 dark:text-amber-300">
+            <Wrench className="w-4 h-4 shrink-0" />
+            <span>
+              {!authProbe.reachable
+                ? `เชื่อมต่อเซิร์ฟเวอร์ Supabase (${authProbe.host}) ไม่สำเร็จ`
+                : "ยังไม่ได้เปิดใช้งาน Google Login ใน Supabase"}
+            </span>
+          </div>
+          <p className="text-foreground/80 leading-relaxed">{authProbe.reason}</p>
+          <ol className="list-decimal pl-5 space-y-1 text-foreground/75">
+            <li>
+              เข้า <span className="font-mono">Supabase Dashboard -&gt; Projects</span>{" "}
+              เพื่อตรวจว่าโปรเจกต์ <span className="font-mono">{authProbe.host}</span>{" "}
+              ถูก Pause หรือลบไปแล้วหรือไม่ (หากสร้างโปรเจกต์ใหม่ ให้เปลี่ยน{" "}
+              <span className="font-mono">NEXT_PUBLIC_SUPABASE_URL</span> และ{" "}
+              <span className="font-mono">NEXT_PUBLIC_SUPABASE_ANON_KEY</span>{" "}
+              ในทั้ง <span className="font-mono">.env.local</span> และ Vercel แล้ว Redeploy)
+            </li>
+            <li>
+              ไปที่ <span className="font-mono">Authentication -&gt; Sign In / Providers -&gt; Google</span>{" "}
+              แล้วเปิด Enable พร้อมใส่ Client ID / Secret และตั้งค่า{" "}
+              <span className="font-mono">URL Configuration -&gt; Redirect URLs</span>{" "}
+              เป็น URL ของเว็บคุณ (<span className="font-mono">.../auth</span>)
+            </li>
+          </ol>
         </section>
       )}
 
