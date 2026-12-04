@@ -24,6 +24,11 @@ const {
 const { conjugateWord } = require("../.test-dist/lib/conjugation.js");
 const { parseDialogueTurns } = require("../.test-dist/lib/dialogueParser.js");
 const { MINNA_LESSONS } = require("../.test-dist/data/minnaNoNihongo.js");
+const { getMinnaChapterQuizzes } = require("../.test-dist/data/minnaExtraQuizzes.js");
+const {
+  buildMinnaSentenceDrills,
+  buildMinnaSituationDrills,
+} = require("../.test-dist/lib/minnaPracticeEngine.js");
 const {
   JLPT_EXAMS,
   calculateJlptScores,
@@ -685,4 +690,44 @@ test("Vocab lookup avoids particle/kanji homophone collisions and MT sanity vali
     isPlausibleThaiTranslation("あした天気がよければ", "ถ้าพรุ่งนี้อากาศดี"),
     true
   );
+});
+
+test("Minna 50 chapters deliver intensive multi-mode drills (>=8 exercises/chapter) without emojis", () => {
+  for (const lesson of MINNA_LESSONS) {
+    const quizzes = getMinnaChapterQuizzes(lesson.lesson, lesson.quiz);
+    assert.ok(
+      quizzes.length >= 4,
+      `Lesson ${lesson.lesson} should have >=4 curated quizzes, got ${quizzes.length}`
+    );
+    for (const q of quizzes) {
+      assert.ok(
+        q.choices.includes(q.answer),
+        `Lesson ${lesson.lesson} quiz missing answer "${q.answer}" in choices`
+      );
+      assert.equal(
+        EMOJI_REGEX.test(JSON.stringify(q)),
+        false,
+        `Lesson ${lesson.lesson} quiz must not contain emojis`
+      );
+    }
+
+    const sentenceDrills = buildMinnaSentenceDrills(lesson);
+    const situationDrills = buildMinnaSituationDrills(lesson);
+    const totalPerChapter = quizzes.length + sentenceDrills.length + situationDrills.length;
+    assert.ok(
+      totalPerChapter >= 8,
+      `Lesson ${lesson.lesson} should have >=8 total drills, got ${totalPerChapter}`
+    );
+
+    for (const sb of sentenceDrills) {
+      assert.equal(
+        sb.correctTokens.join("").replace(/\s+/g, ""),
+        sb.fullJp.replace(/\s+/g, "")
+      );
+      assert.equal(sb.shuffledTokens.length, sb.correctTokens.length);
+    }
+    for (const sd of situationDrills) {
+      assert.ok(sd.choices.includes(sd.answer), `Situation drill missing answer ${sd.id}`);
+    }
+  }
 });

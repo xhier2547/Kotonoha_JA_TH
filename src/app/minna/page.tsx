@@ -5,22 +5,34 @@ import { useRouter } from "next/navigation";
 import { toHiragana } from "wanakana";
 import {
   AlertTriangle,
+  ArrowRight,
   BookCheck,
   BookOpen,
   Check,
   CheckCircle2,
+  Eye,
+  EyeOff,
+  GraduationCap,
   Languages,
   ListChecks,
   MessageSquare,
   Mic,
   NotebookPen,
   PlusCircle,
+  Puzzle,
+  RotateCcw,
   Search,
   Sparkles,
   Square,
   Volume2,
 } from "lucide-react";
 import { MINNA_LESSONS, type MinnaLesson } from "@/data/minnaNoNihongo";
+import { getMinnaChapterQuizzes } from "@/data/minnaExtraQuizzes";
+import {
+  buildMinnaSentenceDrills,
+  buildMinnaSituationDrills,
+  deriveExamTacticTh,
+} from "@/lib/minnaPracticeEngine";
 import {
   bulkMineMinnaGrammar,
   bulkMineMinnaVocab,
@@ -39,8 +51,12 @@ import { VocabVisualCard, hasBuiltInVisual } from "@/components/VocabVisualCard"
 import { FlashcardSessionModal } from "@/components/FlashcardSessionModal";
 import { FlashcardDeckIcon } from "@/components/LuxuryIcons";
 import { StudyPageHero } from "@/components/StudyPageHero";
+import { HankoStampBadge, SakuraConfettiBurst } from "@/components/CelebrationEffects";
+import { NumberTicker } from "@/components/ui21/NumberTicker";
+import { SlideTabs } from "@/components/ui21/SlideTabs";
+import { SpotlightCard } from "@/components/ui21/SpotlightCard";
 import { inferSpeakerGender } from "@/lib/dialogueParser";
-import { speakJapaneseDialogue, stopSpeaking } from "@/lib/speech";
+import { speakJapanese, speakJapaneseDialogue, stopSpeaking } from "@/lib/speech";
 import type { MinnaProgressRecord, SrsCardRecord } from "@/types/learning";
 
 type LessonSubTab = "grammar" | "vocab" | "kaiwa" | "quiz";
@@ -68,8 +84,13 @@ export default function MinnaPage() {
   const [bookSaveNotice, setBookSaveNotice] = useState<string | null>(null);
   const [useRomajiIme, setUseRomajiIme] = useState(false);
 
-  // Lesson quiz & notes state
+  // Lesson quiz, sentence builder, situation drills & notes state
   const [quizAnswers, setQuizAnswers] = useState<Record<string, string>>({});
+  const [builderPickedIndices, setBuilderPickedIndices] = useState<Record<string, number[]>>({});
+  const [builderChecked, setBuilderChecked] = useState<Record<string, "correct" | "wrong">>({});
+  const [situationAnswers, setSituationAnswers] = useState<Record<string, string>>({});
+  const [selfTestReadingMode, setSelfTestReadingMode] = useState(false);
+  const [revealedExamples, setRevealedExamples] = useState<Record<string, boolean>>({});
   const [lessonNoteDraft, setLessonNoteDraft] = useState("");
   const [noteSavedNotice, setNoteSavedNotice] = useState(false);
   const [playingKaiwaTurn, setPlayingKaiwaTurn] = useState<number | null>(null);
@@ -157,12 +178,79 @@ export default function MinnaPage() {
     [progressMap]
   );
 
+  const chapterQuizzes = useMemo(
+    () => getMinnaChapterQuizzes(activeLesson.lesson, activeLesson.quiz),
+    [activeLesson]
+  );
+  const sentenceDrills = useMemo(
+    () => buildMinnaSentenceDrills(activeLesson),
+    [activeLesson]
+  );
+  const situationDrills = useMemo(
+    () => buildMinnaSituationDrills(activeLesson),
+    [activeLesson]
+  );
+
+  const chapterScoreStats = useMemo(() => {
+    const totalItems =
+      chapterQuizzes.length + sentenceDrills.length + situationDrills.length;
+    let answered = 0;
+    let correct = 0;
+
+    chapterQuizzes.forEach((q, idx) => {
+      const picked = quizAnswers[`${activeLesson.lesson}-${idx}`];
+      if (picked) {
+        answered += 1;
+        if (picked === q.answer) correct += 1;
+      }
+    });
+
+    sentenceDrills.forEach((sb) => {
+      const st = builderChecked[sb.id];
+      if (st) {
+        answered += 1;
+        if (st === "correct") correct += 1;
+      }
+    });
+
+    situationDrills.forEach((sd) => {
+      const picked = situationAnswers[sd.id];
+      if (picked) {
+        answered += 1;
+        if (picked === sd.answer) correct += 1;
+      }
+    });
+
+    const pct = totalItems > 0 ? Math.round((correct / totalItems) * 100) : 0;
+    const passed = totalItems > 0 && answered === totalItems && pct >= 75;
+    return { totalItems, answered, correct, pct, passed };
+  }, [
+    activeLesson.lesson,
+    builderChecked,
+    chapterQuizzes,
+    quizAnswers,
+    sentenceDrills,
+    situationAnswers,
+    situationDrills,
+  ]);
+
   const handleSelectLesson = (num: number) => {
     setActiveLessonNum(num);
     setBulkStatus(null);
     setBookSaveNotice(null);
     setQuizAnswers({});
+    setBuilderPickedIndices({});
+    setBuilderChecked({});
+    setSituationAnswers({});
+    setRevealedExamples({});
     setNoteSavedNotice(false);
+  };
+
+  const handleResetChapterDrills = () => {
+    setQuizAnswers({});
+    setBuilderPickedIndices({});
+    setBuilderChecked({});
+    setSituationAnswers({});
   };
 
   const handleToggleCompleted = async () => {
@@ -479,40 +567,72 @@ export default function MinnaPage() {
             )}
 
             {/* Sub-Tabs */}
-            <div className="flex flex-wrap gap-1.5 pt-2 border-t border-border">
-              {[
-                { id: "grammar", label: "รูปประโยค & ไวยากรณ์", icon: BookOpen },
-                {
-                  id: "vocab",
-                  label: `คำศัพท์ & เก็บศัพท์ (${activeLesson.vocab.length + customLessonCards.length})`,
-                  icon: Sparkles,
-                },
-                { id: "kaiwa", label: "บทสนทนาประจำบท", icon: MessageSquare },
-                { id: "quiz", label: "เช็กความเข้าใจ & โน้ต", icon: ListChecks },
-              ].map((t) => {
-                const Icon = t.icon;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setSubTab(t.id as LessonSubTab)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                      subTab === t.id
-                        ? "bg-foreground text-background"
-                        : "bg-surface-muted/70 text-foreground/75 hover:bg-surface-muted"
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span>{t.label}</span>
-                  </button>
-                );
-              })}
+            <div className="pt-2 border-t border-border">
+              <SlideTabs<LessonSubTab>
+                value={subTab}
+                onChange={setSubTab}
+                size="sm"
+                items={[
+                  {
+                    id: "grammar",
+                    label: "สอนโครงสร้าง & วิธีทำข้อสอบ",
+                    icon: BookOpen,
+                  },
+                  {
+                    id: "vocab",
+                    label: "คำศัพท์ & เก็บศัพท์",
+                    badge: activeLesson.vocab.length + customLessonCards.length,
+                    icon: Sparkles,
+                  },
+                  {
+                    id: "kaiwa",
+                    label: "บทสนทนาประจำบท",
+                    icon: MessageSquare,
+                  },
+                  {
+                    id: "quiz",
+                    label: "ฝึกใช้จริง & แบบทดสอบ",
+                    badge: `${chapterScoreStats.correct}/${chapterScoreStats.totalItems}`,
+                    icon: ListChecks,
+                  },
+                ]}
+              />
             </div>
           </div>
 
-          {/* SUBTAB 1: GRAMMAR GUIDE */}
+          {/* SUBTAB 1: GRAMMAR GUIDE + EXAM SOLVING COACH */}
           {subTab === "grammar" && (
             <div className="space-y-4">
+              {/* Teaching & Self-Test Toolbar */}
+              <div className="rounded-2xl border border-primary/20 bg-primary/5 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5 text-xs">
+                  <div className="font-bold text-primary flex items-center gap-1.5">
+                    <GraduationCap className="w-4 h-4" />
+                    <span>แนวทางเรียนบทที่ {activeLessonNum} ให้ใช้ได้จริง</span>
+                  </div>
+                  <div className="text-foreground/75">
+                    1) อ่านโครงสร้างและจุดหลอก 2) ลองฝึกแปลประโยคตัวอย่างด้วยโหมดซ่อนเฉลย 3) ลงมือทำแบบทดสอบครบ {chapterScoreStats.totalItems} ข้อ
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelfTestReadingMode((v) => !v);
+                    setRevealedExamples({});
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                    selfTestReadingMode
+                      ? "bg-primary text-primary-foreground border-primary"
+                      : "bg-surface border-border text-foreground/80 hover:bg-surface-muted"
+                  }`}
+                >
+                  {selfTestReadingMode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  <span>
+                    {selfTestReadingMode ? "ซ่อนคำอ่าน & คำแปล (กำลังฝึก)" : "ซ่อนคำแปลเพื่อทดสอบตัวเอง"}
+                  </span>
+                </button>
+              </div>
+
               {activeLesson.grammarPoints.map((gp, idx) => {
                 const grammarInSrs = knownFronts.has(gp.pattern);
                 return (
@@ -553,13 +673,25 @@ export default function MinnaPage() {
                     {gp.explanationTh}
                   </p>
 
-                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5 text-xs text-foreground/85 flex items-start gap-2.5 leading-relaxed">
-                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                    <div>
-                      <strong className="text-amber-700 dark:text-amber-300">
-                        ข้อควรระวังสำหรับคนไทย:{" "}
-                      </strong>
-                      {gp.tipForThaiTh}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5 text-xs text-foreground/85 flex items-start gap-2.5 leading-relaxed">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div>
+                        <strong className="text-amber-700 dark:text-amber-300">
+                          ข้อควรระวังสำหรับคนไทย:{" "}
+                        </strong>
+                        {gp.tipForThaiTh}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/5 p-3.5 text-xs text-foreground/85 flex items-start gap-2.5 leading-relaxed">
+                      <ListChecks className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                      <div>
+                        <strong className="text-indigo-700 dark:text-indigo-300">
+                          เทคนิคจับคำใบ้เวลาทำข้อสอบ:{" "}
+                        </strong>
+                        {deriveExamTacticTh(gp)}
+                      </div>
                     </div>
                   </div>
 
@@ -569,22 +701,38 @@ export default function MinnaPage() {
                     </div>
                     {gp.examples.map((ex, eIdx) => {
                       const alreadyMined = knownFronts.has(ex.jp);
+                      const exKey = `${activeLessonNum}-${idx}-${eIdx}`;
+                      const showDetails = !selfTestReadingMode || Boolean(revealedExamples[exKey]);
                       return (
                         <div
                           key={eIdx}
                           className="rounded-xl border border-border bg-background p-3.5 space-y-1.5"
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <div>
+                            <div className="space-y-0.5">
                               <div className="font-jp text-base font-semibold">
                                 {ex.jp}
                               </div>
-                              <div className="font-jp text-xs text-primary">
-                                {ex.reading}
-                              </div>
-                              <div className="text-xs text-foreground/80 mt-0.5">
-                                {ex.th}
-                              </div>
+                              {showDetails ? (
+                                <>
+                                  <div className="font-jp text-xs text-primary">
+                                    {ex.reading}
+                                  </div>
+                                  <div className="text-xs text-foreground/80 mt-0.5">
+                                    {ex.th}
+                                  </div>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRevealedExamples((prev) => ({ ...prev, [exKey]: true }))
+                                  }
+                                  className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                                >
+                                  กดดูเฉลยคำอ่าน &amp; คำแปลไทย
+                                </button>
+                              )}
                             </div>
                             <SpeakButton text={ex.jp} />
                           </div>
@@ -626,6 +774,22 @@ export default function MinnaPage() {
                 </div>
                 );
               })}
+
+              {/* CTA to Intensive Drills */}
+              <div className="rounded-2xl border border-primary/25 bg-surface p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-foreground/80">
+                  พร้อมลองใช้จริงหรือยัง? บทที่ {activeLessonNum} มีแบบฝึกหัด{" "}
+                  <strong>{chapterScoreStats.totalItems} ข้อ</strong> (เติมคำ + เรียงคำแต่งประโยค + โต้ตอบสถานการณ์ &amp; ศัพท์)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSubTab("quiz")}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 cursor-pointer"
+                >
+                  <span>เริ่มทำแบบทดสอบบทที่ {activeLessonNum}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -903,26 +1067,117 @@ export default function MinnaPage() {
             </div>
           )}
 
-          {/* SUBTAB 4: QUIZ & NOTES */}
+          {/* SUBTAB 4: INTENSIVE PRACTICAL LAB (GRAMMAR + SENTENCE BUILDER + SITUATION/VOCAB + NOTES) */}
           {subTab === "quiz" && (
             <div className="space-y-5">
-              <div className="rounded-2xl border border-border bg-surface p-5 space-y-4">
-                <div className="text-sm font-bold">
-                  แบบทดสอบสั้นเช็กความเข้าใจ — บทที่ {activeLessonNum}
+              {/* Live Chapter Scoreboard */}
+              <SpotlightCard
+                tone={chapterScoreStats.passed ? "emerald" : "primary"}
+                className="relative p-5 space-y-3"
+              >
+                <SakuraConfettiBurst active={chapterScoreStats.passed} />
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-primary">
+                      Intensive Chapter Lab • บทที่ {activeLessonNum}
+                    </div>
+                    <h3 className="text-base sm:text-lg font-bold">
+                      ทำครบ {chapterScoreStats.answered}/{chapterScoreStats.totalItems} ข้อ (ถูก{" "}
+                      <NumberTicker value={chapterScoreStats.correct} /> ข้อ ·{" "}
+                      <NumberTicker value={chapterScoreStats.pct} suffix="%" />)
+                    </h3>
+                    <p className="text-xs text-foreground/65">
+                      ผ่านเกณฑ์ 75% ขึ้นไปเพื่อปลดล็อกเครื่องหมายผ่านบทเรียน (
+                      {chapterQuizzes.length} ไวยากรณ์ + {sentenceDrills.length} เรียงประโยค +{" "}
+                      {situationDrills.length} สถานการณ์/คำศัพท์)
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {chapterScoreStats.passed && (
+                      <HankoStampBadge kanji="合格" subtitle={`PASS บท ${activeLessonNum}`} />
+                    )}
+                    {chapterScoreStats.passed && !isCompleted && (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleCompleted()}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-matcha text-white text-xs font-semibold cursor-pointer hover:opacity-95"
+                      >
+                        <BookCheck className="w-3.5 h-3.5" />
+                        <span>บันทึกว่าผ่านบทที่ {activeLessonNum}</span>
+                      </button>
+                    )}
+                    {activeLessonNum < 50 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleSelectLesson(activeLessonNum + 1);
+                          setSubTab("grammar");
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-border bg-background hover:bg-surface-muted text-xs font-medium cursor-pointer"
+                      >
+                        <span>บทที่ {activeLessonNum + 1}</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleResetChapterDrills}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-border bg-background hover:bg-surface-muted text-xs font-medium cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>เริ่มทำใหม่</span>
+                    </button>
+                  </div>
                 </div>
-                {activeLesson.quiz.map((q, qIdx) => {
+
+                <div className="h-2 rounded-full bg-surface-muted overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-500 ${
+                      chapterScoreStats.passed ? "bg-matcha" : "bg-primary"
+                    }`}
+                    style={{
+                      width: `${
+                        chapterScoreStats.totalItems > 0
+                          ? Math.round(
+                              (chapterScoreStats.answered / chapterScoreStats.totalItems) * 100
+                            )
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+              </SpotlightCard>
+
+              {/* Part 1: Grammar & Usage Fill-in-the-Blank */}
+              <div className="rounded-2xl border border-border bg-surface p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-bold flex items-center gap-2">
+                    <ListChecks className="w-4 h-4 text-primary" />
+                    <span>
+                      ส่วนที่ 1: แบบทดสอบไวยากรณ์ &amp; จุดหลอกข้อสอบ ({chapterQuizzes.length} ข้อ)
+                    </span>
+                  </div>
+                </div>
+                {chapterQuizzes.map((q, qIdx) => {
                   const qKey = `${activeLessonNum}-${qIdx}`;
                   const picked = quizAnswers[qKey];
                   const isCorrect = picked === q.answer;
+                  const fullSentence = `${q.jpBefore}${picked ? q.answer : ""}${q.jpAfter}`;
                   return (
                     <div
                       key={qKey}
                       className="rounded-xl border border-border bg-background p-4 space-y-3"
                     >
-                      <div className="text-xs font-medium text-foreground/80">
-                        {qIdx + 1}. {q.promptTh}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="text-xs font-medium text-foreground/80">
+                          {qIdx + 1}. {q.promptTh}
+                        </div>
+                        {picked && (
+                          <SpeakButton text={fullSentence} />
+                        )}
                       </div>
-                      <div className="font-jp text-lg font-bold">
+                      <div className="font-jp text-lg font-bold leading-relaxed">
                         {q.jpBefore}
                         <span className="inline-block mx-1.5 px-2.5 py-0.5 rounded-lg border border-dashed border-primary text-primary">
                           {picked ?? "？"}
@@ -953,20 +1208,260 @@ export default function MinnaPage() {
                       </div>
                       {picked && (
                         <div
-                          className={`text-xs rounded-lg p-2.5 ${
+                          className={`text-xs rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2 ${
                             isCorrect
                               ? "bg-matcha/10 text-matcha"
                               : "bg-accent/10 text-accent"
                           }`}
                         >
-                          {isCorrect ? "ถูกต้อง! " : `เฉลยคือ ${q.answer} — `}
-                          {q.explainTh}
+                          <span>
+                            {isCorrect ? "ถูกต้อง! " : `เฉลยคือ ${q.answer} — `}
+                            {q.explainTh}
+                          </span>
+                          {!isCorrect && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleMineExampleSentence(
+                                  `${q.jpBefore}${q.answer}${q.jpAfter}`,
+                                  q.answer,
+                                  `${q.promptTh} (${q.explainTh})`
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface border border-border text-foreground text-[11px] cursor-pointer hover:bg-surface-muted shrink-0"
+                            >
+                              <PlusCircle className="w-3 h-3 text-primary" />
+                              <span>เก็บเข้า FSRS</span>
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
                   );
                 })}
               </div>
+
+              {/* Part 2: Interactive Sentence Builder (並べ替え) */}
+              {sentenceDrills.length > 0 && (
+                <div className="rounded-2xl border border-border bg-surface p-5 space-y-4">
+                  <div>
+                    <div className="text-sm font-bold flex items-center gap-2">
+                      <Puzzle className="w-4 h-4 text-primary" />
+                      <span>
+                        ส่วนที่ 2: หัดเรียงคำแต่งประโยคจริง (並べ替え · {sentenceDrills.length} ข้อ)
+                      </span>
+                    </div>
+                    <p className="text-xs text-foreground/65 mt-0.5">
+                      คลิกคำญี่ปุ่นทีละส่วนเพื่อประกอบประโยคให้ตรงกับความหมายภาษาไทยที่กำหนด
+                    </p>
+                  </div>
+
+                  {sentenceDrills.map((drill, dIdx) => {
+                    const pickedIdxs = builderPickedIndices[drill.id] ?? [];
+                    const checkState = builderChecked[drill.id];
+                    const builtSentence = pickedIdxs
+                      .map((ti) => drill.shuffledTokens[ti])
+                      .join("");
+                    const canCheck = pickedIdxs.length === drill.shuffledTokens.length;
+
+                    return (
+                      <div
+                        key={drill.id}
+                        className="rounded-xl border border-border bg-background p-4 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="space-y-0.5">
+                            <span className="text-[11px] font-semibold text-primary">
+                              แต่งประโยคที่ {dIdx + 1} • {drill.hintLabel}
+                            </span>
+                            <div className="text-sm font-semibold text-foreground">
+                              เป้าหมาย: &ldquo;{drill.targetTh}&rdquo;
+                            </div>
+                          </div>
+                          {checkState && <SpeakButton text={drill.fullJp} />}
+                        </div>
+
+                        {/* Assembled Sentence Drop Area */}
+                        <div className="min-h-[48px] rounded-xl border border-dashed border-primary/40 bg-surface-muted/40 p-2.5 flex flex-wrap items-center gap-1.5">
+                          {pickedIdxs.length === 0 ? (
+                            <span className="text-xs text-foreground/50 px-1">
+                              กดชิ้นคำด้านล่างเพื่อเรียงเป็นประโยคภาษาญี่ปุ่น...
+                            </span>
+                          ) : (
+                            pickedIdxs.map((ti, posIdx) => (
+                              <button
+                                key={`${ti}-${posIdx}`}
+                                type="button"
+                                disabled={Boolean(checkState)}
+                                onClick={() => {
+                                  if (checkState) return;
+                                  setBuilderPickedIndices((prev) => ({
+                                    ...prev,
+                                    [drill.id]: (prev[drill.id] ?? []).filter(
+                                      (_, p) => p !== posIdx
+                                    ),
+                                  }));
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-primary text-primary-foreground font-jp text-sm font-medium cursor-pointer disabled:cursor-default"
+                              >
+                                {drill.shuffledTokens[ti]}
+                              </button>
+                            ))
+                          )}
+                        </div>
+
+                        {/* Shuffled Tile Pool */}
+                        <div className="flex flex-wrap gap-2">
+                          {drill.shuffledTokens.map((tok, ti) => {
+                            const used = pickedIdxs.includes(ti);
+                            return (
+                              <button
+                                key={ti}
+                                type="button"
+                                disabled={used || Boolean(checkState)}
+                                onClick={() =>
+                                  setBuilderPickedIndices((prev) => ({
+                                    ...prev,
+                                    [drill.id]: [...(prev[drill.id] ?? []), ti],
+                                  }))
+                                }
+                                className={`px-3 py-1.5 rounded-lg border font-jp text-sm transition-colors ${
+                                  used
+                                    ? "opacity-30 border-border bg-surface-muted cursor-default"
+                                    : "border-border bg-surface hover:border-primary/50 hover:bg-primary/5 cursor-pointer"
+                                }`}
+                              >
+                                {tok}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {!checkState ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={!canCheck}
+                                onClick={() => {
+                                  const ok =
+                                    builtSentence === drill.correctTokens.join("");
+                                  setBuilderChecked((prev) => ({
+                                    ...prev,
+                                    [drill.id]: ok ? "correct" : "wrong",
+                                  }));
+                                  if (ok) speakJapanese(drill.fullJp);
+                                }}
+                                className="px-3.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold cursor-pointer disabled:opacity-45"
+                              >
+                                ตรวจประโยคที่เรียง
+                              </button>
+                              {pickedIdxs.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setBuilderPickedIndices((prev) => ({
+                                      ...prev,
+                                      [drill.id]: [],
+                                    }))
+                                  }
+                                  className="px-3 py-1.5 rounded-lg border border-border bg-surface hover:bg-surface-muted text-xs cursor-pointer"
+                                >
+                                  ล้างใหม่
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <div
+                              className={`w-full rounded-lg p-2.5 text-xs space-y-1 ${
+                                checkState === "correct"
+                                  ? "bg-matcha/10 text-matcha"
+                                  : "bg-accent/10 text-accent"
+                              }`}
+                            >
+                              <div className="font-bold">
+                                {checkState === "correct"
+                                  ? "เรียงประโยคถูกต้องเป๊ะ!"
+                                  : "ลำดับยังไม่ตรง — ลองดูประโยคต้นฉบับด้านล่าง:"}
+                              </div>
+                              <div className="font-jp text-sm text-foreground font-semibold">
+                                {drill.fullJp}
+                              </div>
+                              <div className="font-jp text-foreground/70">{drill.reading}</div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Part 3: Practical Situations & Chapter Vocab Recall */}
+              {situationDrills.length > 0 && (
+                <div className="rounded-2xl border border-border bg-surface p-5 space-y-4">
+                  <div className="text-sm font-bold flex items-center gap-2">
+                    <Languages className="w-4 h-4 text-primary" />
+                    <span>
+                      ส่วนที่ 3: ทดสอบสื่อสารสถานการณ์จริง &amp; คำศัพท์ในบท ({situationDrills.length} ข้อ)
+                    </span>
+                  </div>
+
+                  {situationDrills.map((sd, sIdx) => {
+                    const picked = situationAnswers[sd.id];
+                    const isCorrect = picked === sd.answer;
+                    return (
+                      <div
+                        key={sd.id}
+                        className="rounded-xl border border-border bg-background p-4 space-y-3"
+                      >
+                        <div className="text-xs font-medium text-foreground/85">
+                          {sIdx + 1}. {sd.promptTh}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {sd.choices.map((ch) => (
+                            <button
+                              key={ch}
+                              type="button"
+                              onClick={() =>
+                                setSituationAnswers((prev) => ({ ...prev, [sd.id]: ch }))
+                              }
+                              className={`text-left px-3.5 py-2 rounded-lg border text-xs sm:text-sm cursor-pointer transition-colors ${
+                                sd.kind === "dialogue-response" ? "font-jp" : ""
+                              } ${
+                                picked === ch
+                                  ? ch === sd.answer
+                                    ? "bg-matcha/15 border-matcha text-matcha font-bold"
+                                    : "bg-accent/15 border-accent text-accent"
+                                  : picked && ch === sd.answer
+                                    ? "bg-matcha/10 border-matcha/50 text-matcha"
+                                    : "bg-surface border-border hover:bg-surface-muted"
+                              }`}
+                            >
+                              {ch}
+                            </button>
+                          ))}
+                        </div>
+                        {picked && (
+                          <div
+                            className={`text-xs rounded-lg p-2.5 flex items-center justify-between gap-2 ${
+                              isCorrect
+                                ? "bg-matcha/10 text-matcha"
+                                : "bg-accent/10 text-accent"
+                            }`}
+                          >
+                            <span>
+                              {isCorrect ? "ถูกต้อง! " : "เฉลย: "}
+                              {sd.explainTh}
+                            </span>
+                            {sd.kind === "dialogue-response" && <SpeakButton text={sd.answer} />}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Personal Study Notes per Chapter */}
               <div className="rounded-2xl border border-border bg-surface p-5 space-y-3">
