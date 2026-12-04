@@ -20,6 +20,7 @@
     "src/lib/vocabLookup.ts",
     "src/lib/japaneseTokenizer.ts",
     "src/lib/translationSanity.ts",
+    "src/lib/voiceSelector.ts",
     "src/data/grammarParticlesDict.ts",
     "src/lib/supabaseConfig.ts",
     "src/lib/studyPlan.ts",

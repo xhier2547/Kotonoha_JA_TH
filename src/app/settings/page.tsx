@@ -12,6 +12,7 @@ import {
   saveAppSettings,
 } from "@/lib/db";
 import { getJapaneseVoices, speakJapanese } from "@/lib/speech";
+import { isNaturalJapaneseVoice } from "@/lib/voiceSelector";
 import { broadcastThemePreference } from "@/lib/theme";
 import { DAILY_TIME_OPTIONS, STUDY_FOCUS_OPTIONS } from "@/lib/studyPlan";
 import {
@@ -329,13 +330,21 @@ export default function SettingsPage() {
                 }
                 className="w-full px-3.5 py-2 rounded-xl border border-border bg-background"
               >
-                <option value="">เลือกอัตโนมัติ (แนะนำ)</option>
+                <option value="">เลือกอัตโนมัติ (แนะนำ • เสียง Natural/Google ก่อน)</option>
                 {voices.map((v) => (
                   <option key={v.name} value={v.name}>
+                    {isNaturalJapaneseVoice(v) ? "[เสียงธรรมชาติ AI] " : "[เสียงหุ่นยนต์ในเครื่อง] "}
                     {v.name} ({v.lang})
                   </option>
                 ))}
               </select>
+              {voices.length > 0 && !voices.some(isNaturalJapaneseVoice) && (
+                <span className="block text-[11px] text-amber-600 dark:text-amber-300 leading-relaxed pt-1">
+                  เบราว์เซอร์นี้พบเฉพาะเสียงหุ่นยนต์ออฟไลน์ในเครื่อง ({voices[0]?.name}) — แนะนำเปิดเว็บใน{" "}
+                  <strong>Microsoft Edge</strong> เพื่อใช้เสียง <strong>Nanami / Keita Online (Natural)</strong>{" "}
+                  หรือ <strong>Google Chrome</strong> เพื่อใช้เสียง <strong>Google 日本語</strong> ครับ
+                </span>
+              )}
             </label>
 
             <label className="space-y-1.5 text-sm">

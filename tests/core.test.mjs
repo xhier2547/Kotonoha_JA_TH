@@ -40,6 +40,11 @@ const {
 } = require("../.test-dist/lib/japaneseTokenizer.js");
 const { isPlausibleThaiTranslation } = require("../.test-dist/lib/translationSanity.js");
 const {
+  isNaturalJapaneseVoice,
+  pickBestJapaneseVoice,
+  pickJapaneseDialogueVoice,
+} = require("../.test-dist/lib/voiceSelector.js");
+const {
   cardsToCsv,
   parseDelimitedDeck,
 } = require("../.test-dist/lib/deckPortability.js");
@@ -744,4 +749,33 @@ test("Minna 50 chapters deliver intensive multi-mode drills (>=8 exercises/chapt
       assert.ok(sd.choices.includes(sd.answer), `Situation drill missing answer ${sd.id}`);
     }
   }
+});
+
+test("Voice selector prioritizes neural Natural/Google voices over legacy SAPI5 robotic voices", () => {
+  const mockVoices = [
+    { name: "Microsoft Haruka - Japanese (Japan)", lang: "ja-JP", localService: true },
+    { name: "Microsoft Ayumi - Japanese (Japan)", lang: "ja-JP", localService: true },
+    { name: "Microsoft Ichiro - Japanese (Japan)", lang: "ja-JP", localService: true },
+    { name: "Google 日本語", lang: "ja-JP", localService: false },
+    { name: "Microsoft Keita Online (Natural) - Japanese (Japan)", lang: "ja-JP", localService: false },
+    { name: "Microsoft Nanami Online (Natural) - Japanese (Japan)", lang: "ja-JP", localService: false },
+  ];
+
+  const best = pickBestJapaneseVoice(mockVoices);
+  assert.ok(best?.name.includes("Nanami Online (Natural)"), `Expected Nanami, got ${best?.name}`);
+  assert.equal(isNaturalJapaneseVoice(mockVoices[0]), false);
+  assert.equal(isNaturalJapaneseVoice(mockVoices[3]), true);
+  assert.equal(isNaturalJapaneseVoice(mockVoices[5]), true);
+
+  // When only Haruka + Google exist (Windows Chrome), Google wins over Haruka
+  const chromeVoices = [mockVoices[0], mockVoices[3]];
+  assert.equal(pickBestJapaneseVoice(chromeVoices)?.name, "Google 日本語");
+
+  // Multi-speaker dialogue keeps female=Nanami, male=Keita at natural pitch 1.0
+  const f = pickJapaneseDialogueVoice(mockVoices, "female");
+  const m = pickJapaneseDialogueVoice(mockVoices, "male");
+  assert.ok(f.voice?.name.includes("Nanami"));
+  assert.equal(f.pitch, 1.0);
+  assert.ok(m.voice?.name.includes("Keita"));
+  assert.equal(m.pitch, 1.0);
 });

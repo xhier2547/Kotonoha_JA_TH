@@ -1,8 +1,14 @@
 import {
   parseDialogueTurns,
   type DialogueTurn,
-  type SpeakerGender,
 } from "@/lib/dialogueParser";
+import { getAppSettings } from "@/lib/db";
+import {
+  isNaturalJapaneseVoice,
+  pickBestJapaneseVoice,
+  pickJapaneseDialogueVoice,
+  sortJapaneseVoices,
+} from "@/lib/voiceSelector";
 
 let activeDialogueSessionId = 0;
 
@@ -10,14 +16,16 @@ export interface JapaneseSpeechCapabilities {
   supported: boolean;
   voiceCount: number;
   hasMultipleVoices: boolean;
+  hasNaturalVoice: boolean;
   voiceNames: string[];
 }
 
 export function getJapaneseVoices(): SpeechSynthesisVoice[] {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return [];
-  return window.speechSynthesis
+  const raw = window.speechSynthesis
     .getVoices()
     .filter((v) => v.lang.toLowerCase().startsWith("ja"));
+  return sortJapaneseVoices(raw);
 }
 
 export function getJapaneseSpeechCapabilities(): JapaneseSpeechCapabilities {
@@ -26,6 +34,7 @@ export function getJapaneseSpeechCapabilities(): JapaneseSpeechCapabilities {
       supported: false,
       voiceCount: 0,
       hasMultipleVoices: false,
+      hasNaturalVoice: false,
       voiceNames: [],
     };
   }
@@ -34,18 +43,21 @@ export function getJapaneseSpeechCapabilities(): JapaneseSpeechCapabilities {
     supported: true,
     voiceCount: voices.length,
     hasMultipleVoices: voices.length >= 2,
+    hasNaturalVoice: voices.some(isNaturalJapaneseVoice),
     voiceNames: voices.map((v) => v.name),
   };
 }
 
-/** Waits briefly for async browser speechSynthesis voices when initially empty. */
+/**
+ * Waits briefly for async neural/cloud voices (e.g. Microsoft Nanami Online (Natural)
+ * or Google 日本語) even when legacy OS SAPI5 voices are already present at t=0.
+ */
 export function waitForJapaneseVoices(timeoutMs = 700): Promise<SpeechSynthesisVoice[]> {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    return Promise.resolve([]);
+  }
   const immediate = getJapaneseVoices();
-  if (
-    immediate.length > 0 ||
-    typeof window === "undefined" ||
-    !("speechSynthesis" in window)
-  ) {
+  if (immediate.some(isNaturalJapaneseVoice)) {
     return Promise.resolve(immediate);
   }
 
@@ -58,9 +70,14 @@ export function waitForJapaneseVoices(timeoutMs = 700): Promise<SpeechSynthesisV
       synth.removeEventListener?.("voiceschanged", onVoices);
       resolve(getJapaneseVoices());
     };
-    const onVoices = () => finish();
+    const onVoices = () => {
+      const updated = getJapaneseVoices();
+      if (updated.some(isNaturalJapaneseVoice)) {
+        finish();
+      }
+    };
     synth.addEventListener?.("voiceschanged", onVoices);
-    setTimeout(finish, timeoutMs);
+    setTimeout(finish, immediate.length > 0 ? Math.min(timeoutMs, 450) : timeoutMs);
   });
 }
 
@@ -71,39 +88,22 @@ export function stopSpeaking(): void {
   }
 }
 
-function pickVoiceForGender(
-  voices: SpeechSynthesisVoice[],
-  gender: SpeakerGender,
-  preferredVoiceName?: string
-): { voice?: SpeechSynthesisVoice; pitch: number } {
-  if (voices.length === 0) {
-    return { pitch: gender === "female" ? 1.12 : gender === "male" ? 0.88 : 1.0 };
+async function resolveSpeechPreferences(options?: {
+  rate?: number;
+  voiceName?: string;
+}): Promise<{ rate: number; voiceName?: string }> {
+  if (options?.rate !== undefined && options?.voiceName !== undefined) {
+    return { rate: options.rate, voiceName: options.voiceName || undefined };
   }
-
-  const femaleVoice =
-    voices.find((v) => /nanami|kyoko|haruka|o-ren|sayaka|ayumi/i.test(v.name)) ||
-    (preferredVoiceName ? voices.find((v) => v.name === preferredVoiceName) : undefined);
-  const maleVoice = voices.find((v) => /keita|otoya|ichiro|hattori|daichi/i.test(v.name));
-
-  if (gender === "female") {
+  try {
+    const s = await getAppSettings();
     return {
-      voice: femaleVoice || voices[0],
-      pitch: femaleVoice ? 1.05 : 1.16,
+      rate: options?.rate ?? s.speechRate ?? 0.95,
+      voiceName: options?.voiceName ?? (s.preferredVoiceName || undefined),
     };
+  } catch {
+    return { rate: options?.rate ?? 0.95, voiceName: options?.voiceName };
   }
-  if (gender === "male") {
-    const fallbackSecond = voices.length > 1 ? voices[1] : voices[0];
-    return {
-      voice: maleVoice || fallbackSecond,
-      pitch: maleVoice ? 0.95 : 0.82,
-    };
-  }
-
-  const narrator =
-    (preferredVoiceName ? voices.find((v) => v.name === preferredVoiceName) : undefined) ||
-    voices.find((v) => /nanami|keita|google|kyoko|otoya|haruka/i.test(v.name)) ||
-    voices[0];
-  return { voice: narrator, pitch: 1.0 };
 }
 
 function speakSingleUtterance(
@@ -122,7 +122,7 @@ function speakSingleUtterance(
     }
 
     const utterance = new SpeechSynthesisUtterance(clean);
-    utterance.lang = "ja-JP";
+    utterance.lang = options?.voice?.lang || "ja-JP";
     utterance.rate = options?.rate ?? 0.95;
     utterance.pitch = options?.pitch ?? 1.0;
     if (options?.voice) {
@@ -142,15 +142,15 @@ export async function speakJapanese(
     return;
   }
   stopSpeaking();
-  const voices = await waitForJapaneseVoices();
-  const voice =
-    (options?.voiceName ? voices.find((v) => v.name === options.voiceName) : undefined) ||
-    voices.find((v) => /nanami|keita|google|kyoko|otoya|haruka/i.test(v.name)) ||
-    voices[0];
+  const [voices, prefs] = await Promise.all([
+    waitForJapaneseVoices(),
+    resolveSpeechPreferences(options),
+  ]);
+  const voice = pickBestJapaneseVoice(voices, prefs.voiceName);
 
   return speakSingleUtterance(text, {
-    rate: options?.rate,
-    pitch: options?.pitch,
+    rate: prefs.rate,
+    pitch: options?.pitch ?? 1.0,
     voice,
   });
 }
@@ -176,15 +176,22 @@ export async function speakJapaneseDialogue(
   const mySessionId = activeDialogueSessionId;
   const turns =
     typeof scriptOrTurns === "string" ? parseDialogueTurns(scriptOrTurns) : scriptOrTurns;
-  const voices = await waitForJapaneseVoices();
+  const [voices, prefs] = await Promise.all([
+    waitForJapaneseVoices(),
+    resolveSpeechPreferences(options),
+  ]);
 
   for (let i = 0; i < turns.length; i++) {
     if (activeDialogueSessionId !== mySessionId) return;
     const turn = turns[i];
     options?.onTurnChange?.(i, turn);
-    const { voice, pitch } = pickVoiceForGender(voices, turn.gender, options?.voiceName);
+    const { voice, pitch } = pickJapaneseDialogueVoice(
+      voices,
+      turn.gender,
+      prefs.voiceName
+    );
     await speakSingleUtterance(turn.text, {
-      rate: options?.rate ?? 0.95,
+      rate: prefs.rate,
       voice,
       pitch,
     });
