@@ -1327,7 +1327,7 @@ export default function MinnaPage() {
                                 }
                                 className={`px-3 py-1.5 rounded-lg border font-jp text-sm transition-colors ${
                                   used
-                                    ? "opacity-30 border-border bg-surface-muted cursor-default"
+                                    ? "opacity-25 border-dashed border-border bg-surface-muted/40 cursor-default"
                                     : "border-border bg-surface hover:border-primary/50 hover:bg-primary/5 cursor-pointer"
                                 }`}
                               >
@@ -1345,7 +1345,8 @@ export default function MinnaPage() {
                                 disabled={!canCheck}
                                 onClick={() => {
                                   const ok =
-                                    builtSentence === drill.correctTokens.join("");
+                                    builtSentence.replace(/\s+/g, "") ===
+                                    drill.correctTokens.join("").replace(/\s+/g, "");
                                   setBuilderChecked((prev) => ({
                                     ...prev,
                                     [drill.id]: ok ? "correct" : "wrong",

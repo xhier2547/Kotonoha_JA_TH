@@ -201,6 +201,24 @@ export const GRAMMAR_PARTICLES_THAI: Record<string, GrammarThaiSpec> = {
     pos: "กริยานุเคราะห์ (助動詞)",
     jlpt: "N5",
   },
+  でした: {
+    meaningTh: "เคยเป็น / คือ... (รูปอดีตสุภาพของ です)",
+    meaningEn: "was / were (polite past copula)",
+    pos: "กริยานุเคราะห์ (助動詞)",
+    jlpt: "N5",
+  },
+  じゃありません: {
+    meaningTh: "ไม่ใช่ / ไม่ได้เป็น (รูปปฏิเสธสุภาพของ です)",
+    meaningEn: "is not / are not (polite negative copula)",
+    pos: "กริยานุเคราะห์ (助動詞)",
+    jlpt: "N5",
+  },
+  ではありません: {
+    meaningTh: "ไม่ใช่ / ไม่ได้เป็น (รูปปฏิเสธทางการ)",
+    meaningEn: "is not / are not (formal negative copula)",
+    pos: "กริยานุเคราะห์ (助動詞)",
+    jlpt: "N5",
+  },
   だ: {
     meaningTh: "เป็น / คือ (รูปธรรมดาของ です)",
     meaningEn: "is / am / are (plain copula)",

@@ -1,4 +1,5 @@
 import { MINNA_LESSONS, type MinnaGrammarPoint, type MinnaLesson } from "@/data/minnaNoNihongo";
+import { MINNA_SENTENCE_CHUNKS } from "@/data/minnaSentenceChunks";
 
 export interface MinnaSentenceDrill {
   id: string;
@@ -39,37 +40,25 @@ function deterministicShuffle<T>(arr: T[], seedNum: number): T[] {
 }
 
 /**
- * Splits a Japanese sentence into 3-6 natural phrase tiles (never splitting kanji words mid-stem)
- * for interactive Sentence Builder (並べ替え) practice.
+ * Returns pre-analyzed Kuromoji bunsetsu chunks for known Minna sentences so
+ * words, katakana names (マイク・ミラー), and copulas (です/じゃありません)
+ * never tear mid-kana. Fallback splits only at safe whitespace/comma boundaries.
  */
 export function segmentSentenceForBuilder(jp: string): string[] {
   const trimmed = jp.trim();
   if (!trimmed) return [];
 
-  // 1. Respect Japanese comma / Japanese-space boundaries while keeping Latin alphanumeric tokens like "JLPT N3" intact
-  let chunks = trimmed
+  const exactChunks = MINNA_SENTENCE_CHUNKS[trimmed];
+  if (exactChunks && exactChunks.length >= 2) {
+    return exactChunks;
+  }
+
+  // Safe fallback (no naive mid-word hiragana regex splitting)
+  const chunks = trimmed
     .split(/(?<=、)|(?<![A-Za-z0-9])\s+|\s+(?![A-Za-z0-9])/)
     .map((c) => c.trim())
     .filter(Boolean);
 
-  // 2. If too few chunks, split gently after primary phrase particles when chunk is long
-  if (chunks.length < 3) {
-    const expanded: string[] = [];
-    for (const chunk of chunks) {
-      if (chunk.length <= 5) {
-        expanded.push(chunk);
-        continue;
-      }
-      const sub = chunk
-        .split(/(?<=[はがをにでへもとの、])(?=[^\s。！？])/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      expanded.push(...sub);
-    }
-    chunks = expanded;
-  }
-
-  // Merge trailing punctuation or tiny 1-char suffix into previous chunk if needed
   const normalized: string[] = [];
   for (const part of chunks) {
     if (
@@ -82,7 +71,6 @@ export function segmentSentenceForBuilder(jp: string): string[] {
     }
   }
 
-  // Collapse if too many (>6) tiles by merging shortest neighbors
   while (normalized.length > 6) {
     let minIdx = 0;
     let minLen = Number.POSITIVE_INFINITY;

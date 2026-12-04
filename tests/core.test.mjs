@@ -658,6 +658,13 @@ test("Tokenizer merges conjugated predicates/counters cleanly while respecting b
         const tabeta = merged.find((t) => t.surface === "食べました");
         assert.equal(tabeta?.basicForm, "食べる");
         assert.equal(cleanPromptBrackets("あした【天気】がいい"), "あした天気がいい");
+
+        const millerMerged = mergeKuromojiFeatures(
+          tokenizer.tokenize("わたしはマイク・ミラーです。サントスさんは学生じゃありません。")
+        ).map((t) => t.surface);
+        assert.ok(millerMerged.includes("マイク・ミラー"));
+        assert.ok(millerMerged.includes("です"));
+        assert.ok(millerMerged.includes("じゃありません"));
         resolve();
       });
   });
@@ -725,6 +732,13 @@ test("Minna 50 chapters deliver intensive multi-mode drills (>=8 exercises/chapt
         sb.fullJp.replace(/\s+/g, "")
       );
       assert.equal(sb.shuffledTokens.length, sb.correctTokens.length);
+      for (const tok of sb.correctTokens) {
+        assert.equal(
+          /^[\u3041-\u3096][。！？]?$/.test(tok),
+          false,
+          `Lesson ${lesson.lesson} has broken 1-kana tile "${tok}" in ${sb.fullJp}`
+        );
+      }
     }
     for (const sd of situationDrills) {
       assert.ok(sd.choices.includes(sd.answer), `Situation drill missing answer ${sd.id}`);

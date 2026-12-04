@@ -36,6 +36,7 @@
     "src/data/minnaExtraQuizzesPart1.ts",
     "src/data/minnaExtraQuizzesPart2.ts",
     "src/data/minnaExtraQuizzes.ts",
+    "src/data/minnaSentenceChunks.ts",
     "src/lib/minnaPracticeEngine.ts",
     "src/data/jlptTypes.ts",
     "src/data/jlptN5N4.ts",
